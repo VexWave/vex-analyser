@@ -1,12 +1,13 @@
+import logging
 import multiprocessing
 import os
 import signal
 import sys
 import tempfile
 import time
-import traceback
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from logging.handlers import RotatingFileHandler
 
 import numpy as np
 import psycopg
@@ -14,6 +15,8 @@ import psycopg
 DATABASE_URL = os.environ["DATABASE_URL"]
 POLL_SECONDS = float(os.environ.get("POLL_SECONDS") or 60)
 WORKER_MEM_MB = int(os.environ.get("WORKER_MEM_MB") or 1024)
+LOG_DIR = os.environ.get("LOG_DIR", "/logs")
+LOG_LEVEL = os.environ.get("LOG_LEVEL") or "INFO"
 MODEL_NAME = "discogs-effnet-bs64-1"
 MIN_PLAYLIST = 5
 TOP_K = 3
@@ -21,6 +24,24 @@ ARTIST_BONUS = 0.1
 FALSE_POSITIVE_RATE = 0.05
 
 _conn = _model = None
+_failed = set()
+log = logging.getLogger("analyser")
+
+
+def setup_logging():
+    handlers, error = [logging.StreamHandler(sys.stdout)], None
+    if LOG_DIR:
+        try:
+            path = os.path.join(LOG_DIR, "analyser.log")
+            handlers.append(RotatingFileHandler(path, maxBytes=10 * 2**20, backupCount=5, encoding="utf-8"))
+        except OSError as e:
+            error = e
+    for h in handlers:
+        h.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s"))
+        log.addHandler(h)
+    log.setLevel(LOG_LEVEL.upper())
+    if error:
+        log.warning("logging to the console only: %s", error)
 
 
 def _read(path):
@@ -75,32 +96,35 @@ def _init_worker():
 def embed(track_id):
     from essentia.standard import MonoLoader
 
-    row = _conn.execute("select data from track where id = %s", (track_id,)).fetchone()
+    start = time.monotonic()
+    row = _conn.execute("select title, data from track where id = %s", (track_id,)).fetchone()
     if row is None:
-        return False
+        return track_id, None, "deleted before it was embedded", 0.0
+    title, data = row
     try:
         with tempfile.NamedTemporaryFile(suffix=".mp3") as f:
-            f.write(row[0])
+            f.write(data)
             f.flush()
             audio = MonoLoader(filename=f.name, sampleRate=16000, resampleQuality=4)()
         v = _model(audio).mean(axis=0)
     except Exception as e:
-        print(f"track {track_id}: {e}", flush=True)
-        return False
+        return track_id, title, str(e).strip() or type(e).__name__, time.monotonic() - start
     _conn.execute(
         "update track set embedding = %s::real[], embedding_model = %s where id = %s",
         ((v / np.linalg.norm(v)).tolist(), MODEL_NAME, track_id),
     )
-    return True
+    return track_id, title, None, time.monotonic() - start
 
 
 def embed_new():
     with psycopg.connect(DATABASE_URL) as conn:
-        todo = [r[0] for r in conn.execute("select id from track where embedding_model is distinct from %s", (MODEL_NAME,))]
+        rows = conn.execute("select id from track where embedding_model is distinct from %s", (MODEL_NAME,))
+        todo = [r[0] for r in rows if r[0] not in _failed]
     if not todo:
         return
-    workers = min(worker_count(), len(todo))
-    print(f"embedding {len(todo)} tracks: {workers} workers ({cpu_count()} cpus, {mem_available_mb()} MB available)", flush=True)
+    n, workers = len(todo), min(worker_count(), len(todo))
+    log.info("embedding %d tracks with %d workers (%d cpus, %d MB available)", n, workers, cpu_count(), mem_available_mb())
+    start = time.monotonic()
     # TensorFlow sizes its thread pools from the host's cores, not Docker's --cpus.
     threads = str(max(1, cpu_count() // workers))
     os.environ |= {"TF_NUM_INTRAOP_THREADS": threads, "TF_NUM_INTEROP_THREADS": "1", "OMP_NUM_THREADS": threads}
@@ -108,8 +132,14 @@ def embed_new():
         # TensorFlow deadlocks in a forked child once loaded in the parent.
         workers, mp_context=multiprocessing.get_context("spawn"), initializer=_init_worker
     ) as pool:
-        for i, _ in enumerate(pool.map(embed, todo), 1):
-            print(f"{i}/{len(todo)} embedded", flush=True)
+        for i, (track_id, title, error, seconds) in enumerate(pool.map(embed, todo), 1):
+            if error:
+                # Retried on the next start, not on every poll.
+                _failed.add(track_id)
+                log.warning("%d/%d failed %r (%s): %s", i, n, title, track_id, error)
+            else:
+                log.info("%d/%d embedded %r in %.1fs", i, n, title, seconds)
+    log.info("embedded %d of %d tracks in %.0fs", n - len(set(todo) & _failed), n, time.monotonic() - start)
 
 
 def fingerprint(conn):
@@ -182,26 +212,49 @@ def poll(last_fingerprint):
     embed_new()
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
         fp = fingerprint(conn)
-        if fp != last_fingerprint:
-            suggestions = suggest(conn)
-            write(conn, suggestions)
-            print(f"{len(suggestions)} open suggestions", flush=True)
+        if fp == last_fingerprint:
+            log.debug("nothing changed")
+            return fp
+        start = time.monotonic()
+        old = set(conn.execute("select track_id, playlist_id from playlist_suggestion where dismissed_at is null"))
+        suggestions = suggest(conn)
+        write(conn, suggestions)
+        new = suggestions.keys() - old
+        for title, name, score in conn.execute(
+            "select t.title, p.name, s.score from playlist_suggestion s"
+            " join track t on t.id = s.track_id join playlist p on p.id = s.playlist_id"
+            " where (s.track_id, s.playlist_id) in (select * from unnest(%s::uuid[], %s::int[]))",
+            ([t for t, _ in new], [pid for _, pid in new]),
+        ):
+            log.info("suggesting %r for %r (score %.3f)", title, name, score)
+        log.info(
+            "%d open suggestions (%d new, %d withdrawn) in %.2fs",
+            len(suggestions), len(new), len(old - suggestions.keys()), time.monotonic() - start,
+        )
     return fp
 
 
 def main():
     # As PID 1, Python ignores SIGTERM otherwise.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    setup_logging()
+    log.info(
+        "starting: model %s, polling every %gs, up to %d workers (%d cpus, %d MB available)",
+        MODEL_NAME, POLL_SECONDS, worker_count(), cpu_count(), mem_available_mb(),
+    )
     if sys.argv[1:] == ["once"]:
         poll(None)
         return
     fp = None
-    while True:
-        try:
-            fp = poll(fp)
-        except Exception:
-            traceback.print_exc()
-        time.sleep(POLL_SECONDS)
+    try:
+        while True:
+            try:
+                fp = poll(fp)
+            except Exception:
+                log.exception("poll failed, retrying in %gs", POLL_SECONDS)
+            time.sleep(POLL_SECONDS)
+    finally:
+        log.info("stopping")
 
 
 if __name__ == "__main__":

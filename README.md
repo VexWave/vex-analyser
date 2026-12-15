@@ -28,12 +28,14 @@ between. On a machine that also serves requests, `WORKERS` caps it.
 
 ## Configuration
 
-| Variable        | Default         | What it does                                  |
-| --------------- | --------------- | --------------------------------------------- |
-| `DATABASE_URL`  | _required_      | The backend's Postgres connection string.     |
-| `POLL_SECONDS`  | `60`            | How often to look for new tracks and changes. |
-| `WORKERS`       | _cores and RAM_ | Fixed number of embedding workers.            |
-| `WORKER_MEM_MB` | `1024`          | RAM reserved per worker when sizing the pool. |
+| Variable        | Default         | What it does                                                                             |
+| --------------- | --------------- | ---------------------------------------------------------------------------------------- |
+| `DATABASE_URL`  | _required_      | The backend's Postgres connection string.                                                |
+| `POLL_SECONDS`  | `60`            | How often to look for new tracks and changes.                                            |
+| `WORKERS`       | _cores and RAM_ | Fixed number of embedding workers.                                                       |
+| `WORKER_MEM_MB` | `1024`          | RAM reserved per worker when sizing the pool.                                            |
+| `LOG_DIR`       | `/logs`         | Folder for `analyser.log`, rotated at 10 MB with 5 kept. Empty logs to the console only. |
+| `LOG_LEVEL`     | `INFO`          | `DEBUG` also logs polls where nothing changed.                                           |
 
 ## Development
 
@@ -47,7 +49,7 @@ docker compose run --rm analyser python analyser.py once     # one pass, then ex
 
 From a container, `localhost` is the container itself: `.env` points at
 `host.docker.internal` for a database on the host. `docker-compose.yml` mounts
-this folder, so edits need no rebuild.
+this folder, so edits need no rebuild, and writes the log to `logs/`.
 
 | Command              | What it does                             |
 | -------------------- | ---------------------------------------- |

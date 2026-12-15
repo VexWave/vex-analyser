@@ -7,5 +7,6 @@ ADD --chmod=755 https://essentia.upf.edu/models/feature-extractors/discogs-effne
 ENV TF_CPP_MIN_LOG_LEVEL=2
 WORKDIR /app
 COPY analyser.py .
+RUN mkdir /logs && chown nobody /logs
 USER nobody
 CMD ["python", "analyser.py"]

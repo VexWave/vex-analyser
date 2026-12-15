@@ -77,10 +77,14 @@ def mem_available_mb():
     return avail // 2**20
 
 
+def cpu_budget():
+    return int(os.environ.get("MAX_CPUS") or max(1, cpu_count() // 2))
+
+
 def worker_count():
     if os.environ.get("WORKERS"):
         return int(os.environ["WORKERS"])
-    return max(1, min(cpu_count(), mem_available_mb() // WORKER_MEM_MB))
+    return max(1, min(cpu_budget(), mem_available_mb() // WORKER_MEM_MB))
 
 
 def _init_worker():
@@ -123,11 +127,12 @@ def embed_new():
     if not todo:
         return
     n, workers = len(todo), min(worker_count(), len(todo))
-    log.info("embedding %d tracks with %d workers (%d cpus, %d MB available)", n, workers, cpu_count(), mem_available_mb())
+    threads = max(1, cpu_budget() // workers)
+    log.info("embedding %d tracks with %d workers x %d threads (%d of %d cpus, %d MB available)",
+             n, workers, threads, cpu_budget(), cpu_count(), mem_available_mb())
     start = time.monotonic()
     # TensorFlow sizes its thread pools from the host's cores, not Docker's --cpus.
-    threads = str(max(1, cpu_count() // workers))
-    os.environ |= {"TF_NUM_INTRAOP_THREADS": threads, "TF_NUM_INTEROP_THREADS": "1", "OMP_NUM_THREADS": threads}
+    os.environ |= {"TF_NUM_INTRAOP_THREADS": str(threads), "TF_NUM_INTEROP_THREADS": "1", "OMP_NUM_THREADS": str(threads)}
     with ProcessPoolExecutor(
         # TensorFlow deadlocks in a forked child once loaded in the parent.
         workers, mp_context=multiprocessing.get_context("spawn"), initializer=_init_worker
@@ -237,10 +242,12 @@ def poll(last_fingerprint):
 def main():
     # As PID 1, Python ignores SIGTERM otherwise.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    # Lowest priority, inherited by the workers: whatever else runs on the machine comes first.
+    os.nice(19)
     setup_logging()
     log.info(
-        "starting: model %s, polling every %gs, up to %d workers (%d cpus, %d MB available)",
-        MODEL_NAME, POLL_SECONDS, worker_count(), cpu_count(), mem_available_mb(),
+        "starting: model %s, polling every %gs, up to %d workers on %d of %d cpus (%d MB available)",
+        MODEL_NAME, POLL_SECONDS, worker_count(), cpu_budget(), cpu_count(), mem_available_mb(),
     )
     if sys.argv[1:] == ["once"]:
         poll(None)

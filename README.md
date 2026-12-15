@@ -22,20 +22,22 @@ recomputes the suggestions in `playlist_suggestion`. Both are in
 Deployed with the server: [vex-backend's compose file](https://github.com/VexWave/vex-backend#docker)
 runs both, and starts the analyser once the server has applied the schema.
 
-It sizes itself to the machine: one worker per core the container may use,
-each needing about 1 GB of RAM while tracks are being embedded, and none in
-between. On a machine that also serves requests, `WORKERS` caps it.
+It sizes itself to the machine: half the cores the container may use, at the
+lowest CPU priority so the server always comes first, and about 1 GB of RAM per
+worker while tracks are being embedded, none in between. `MAX_CPUS` changes the
+share.
 
 ## Configuration
 
-| Variable        | Default         | What it does                                                                             |
-| --------------- | --------------- | ---------------------------------------------------------------------------------------- |
-| `DATABASE_URL`  | _required_      | The backend's Postgres connection string.                                                |
-| `POLL_SECONDS`  | `60`            | How often to look for new tracks and changes.                                            |
-| `WORKERS`       | _cores and RAM_ | Fixed number of embedding workers.                                                       |
-| `WORKER_MEM_MB` | `1024`          | RAM reserved per worker when sizing the pool.                                            |
-| `LOG_DIR`       | `/logs`         | Folder for `analyser.log`, rotated at 10 MB with 5 kept. Empty logs to the console only. |
-| `LOG_LEVEL`     | `INFO`          | `DEBUG` also logs polls where nothing changed.                                           |
+| Variable        | Default          | What it does                                                                             |
+| --------------- | ---------------- | ---------------------------------------------------------------------------------------- |
+| `DATABASE_URL`  | _required_       | The backend's Postgres connection string.                                                |
+| `POLL_SECONDS`  | `60`             | How often to look for new tracks and changes.                                            |
+| `MAX_CPUS`      | _half the cores_ | Cores it may use while embedding, across all workers.                                    |
+| `WORKERS`       | _cores and RAM_  | Fixed number of embedding workers.                                                       |
+| `WORKER_MEM_MB` | `1024`           | RAM reserved per worker when sizing the pool.                                            |
+| `LOG_DIR`       | `/logs`          | Folder for `analyser.log`, rotated at 10 MB with 5 kept. Empty logs to the console only. |
+| `LOG_LEVEL`     | `INFO`           | `DEBUG` also logs polls where nothing changed.                                           |
 
 ## Development
 

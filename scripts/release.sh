@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Cuts a release: picks the next version, points a tag at main's current commit
-# and pushes it. Pushing that tag is the only thing that publishes an image, so
-# this script is the whole release procedure. Run: scripts/release.sh
 set -euo pipefail
 
 fail() {
@@ -15,7 +12,6 @@ branch=$(git rev-parse --abbrev-ref HEAD)
 
 git fetch --quiet origin --tags
 
-# A tag on a commit origin has never seen points at nothing anyone can fetch.
 read -r ahead behind < <(git rev-list --left-right --count main...origin/main)
 [ "$behind" -eq 0 ] || fail "main is $behind commit(s) behind origin/main. Pull first."
 
@@ -53,7 +49,6 @@ printf '\n  This will:\n'
 [ "$ahead" -eq 0 ] || printf '    - push main to origin\n'
 printf '    - tag %s and push it, which builds and publishes the image\n\n' "$tag"
 
-# Declining is an answer, not a failure: exit clean.
 confirm=""
 read -r -p "  Release $tag? [y/N]: " confirm || true
 case $confirm in

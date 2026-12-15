@@ -13,13 +13,11 @@ import psycopg
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 POLL_SECONDS = float(os.environ.get("POLL_SECONDS") or 60)
-# Measured peak ~840 MB per worker on a 7-minute track, plus headroom; hour-long mixes need more.
 WORKER_MEM_MB = int(os.environ.get("WORKER_MEM_MB") or 1024)
 MODEL_NAME = "discogs-effnet-bs64-1"
 MIN_PLAYLIST = 5
 TOP_K = 3
 ARTIST_BONUS = 0.1
-# Share of other playlists' tracks allowed to clear a playlist's threshold.
 FALSE_POSITIVE_RATE = 0.05
 
 _conn = _model = None
@@ -34,7 +32,6 @@ def _read(path):
 
 
 def cpu_count():
-    # Affinity covers --cpuset-cpus; --cpus is a CFS quota that only the cgroup files show.
     n = len(os.sched_getaffinity(0))
     quota, period = _read("/sys/fs/cgroup/cpu.max") or (
         (_read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") or ["-1"])[0],
@@ -42,21 +39,17 @@ def cpu_count():
     )
     if quota in ("max", "-1"):
         return n
-    # Rounded down: a worker on a fractional core would only be throttled.
     return min(n, max(1, int(quota) // int(period)))
 
 
 def mem_available_mb():
     with open("/proc/meminfo") as f:
         avail = next(int(l.split()[1]) * 1024 for l in f if l.startswith("MemAvailable:"))
-    # /proc/meminfo shows the host's memory, not the container's limit.
     v2 = os.path.exists("/sys/fs/cgroup/cgroup.controllers")
     d = "/sys/fs/cgroup/" if v2 else "/sys/fs/cgroup/memory/"
     limit = _read(d + ("memory.max" if v2 else "memory.limit_in_bytes"))
     used = _read(d + ("memory.current" if v2 else "memory.usage_in_bytes"))
-    # "max" (v2) or ~2^63 (v1) means no limit.
     if limit and used and limit[0] != "max" and int(limit[0]) < avail:
-        # Inactive page cache is reclaimable, so it is not counted as used, as in docker stats.
         stat, key = _read(d + "memory.stat") or [], "inactive_file" if v2 else "total_inactive_file"
         cached = int(stat[stat.index(key) + 1]) if key in stat else 0
         avail = int(limit[0]) - (int(used[0]) - cached)
@@ -71,13 +64,11 @@ def worker_count():
 
 def _init_worker():
     global _conn, _model
-    # Imported here so the long-running main process never loads TensorFlow.
     import essentia
     from essentia.standard import TensorflowPredictEffnetDiscogs
 
     essentia.log.warningActive = essentia.log.infoActive = False
     _conn = psycopg.connect(DATABASE_URL, autocommit=True)
-    # PartitionedCall:1 is the 1280-d embedding layer, per the Essentia model docs.
     _model = TensorflowPredictEffnetDiscogs(graphFilename=f"/models/{MODEL_NAME}.pb", output="PartitionedCall:1")
 
 
@@ -85,13 +76,12 @@ def embed(track_id):
     from essentia.standard import MonoLoader
 
     row = _conn.execute("select data from track where id = %s", (track_id,)).fetchone()
-    if row is None:  # deleted since it was listed
+    if row is None:
         return False
     try:
         with tempfile.NamedTemporaryFile(suffix=".mp3") as f:
             f.write(row[0])
             f.flush()
-            # The model was trained on 16 kHz mono.
             audio = MonoLoader(filename=f.name, sampleRate=16000, resampleQuality=4)()
         v = _model(audio).mean(axis=0)
     except Exception as e:
@@ -111,8 +101,7 @@ def embed_new():
         return
     workers = min(worker_count(), len(todo))
     print(f"embedding {len(todo)} tracks: {workers} workers ({cpu_count()} cpus, {mem_available_mb()} MB available)", flush=True)
-    # TensorFlow sizes its thread pools from the host's cores when the worker imports it,
-    # ignoring Docker's --cpus; these variables are read at that import.
+    # TensorFlow sizes its thread pools from the host's cores, not Docker's --cpus.
     threads = str(max(1, cpu_count() // workers))
     os.environ |= {"TF_NUM_INTRAOP_THREADS": threads, "TF_NUM_INTEROP_THREADS": "1", "OMP_NUM_THREADS": threads}
     with ProcessPoolExecutor(
@@ -157,7 +146,6 @@ def suggest(conn):
     placed = set().union(*playlists.values())
     thresholds = {}
     for pid, m in playlists.items():
-        # Negatives are tracks placed in other playlists (any user's): approximate, some may still fit.
         neg = [score(t, m, emb, artists) for t in placed - m]
         if len(m) >= MIN_PLAYLIST and neg:
             thresholds[pid] = float(np.percentile(neg, 100 * (1 - FALSE_POSITIVE_RATE)))
@@ -169,8 +157,7 @@ def suggest(conn):
             for pid in thresholds
             if owner[next(iter(playlists[pid]))] == owner[t] and (t, pid) not in dismissed
         ]
-        # Only the best match may be suggested: a track that fits one playlist best but
-        # not well enough must not fall through to a weaker one that it barely clears.
+        # Only the best match: never fall through to a weaker playlist it barely clears.
         if ranked and (best := max(ranked))[0] >= thresholds[best[1]]:
             suggestions[(t, best[1])] = best[0]
     return suggestions
@@ -203,7 +190,7 @@ def poll(last_fingerprint):
 
 
 def main():
-    # As PID 1 in a container, Python would otherwise ignore docker stop's SIGTERM.
+    # As PID 1, Python ignores SIGTERM otherwise.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     if sys.argv[1:] == ["once"]:
         poll(None)

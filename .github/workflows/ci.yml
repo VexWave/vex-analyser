@@ -33,8 +33,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # Loads the model as the image's own user: catches a wheel that no longer
-      # installs, a model file it cannot read, and a script that does not parse.
       - name: Smoke test
         run: >
           docker run --rm -e DATABASE_URL=unused vex-analyser:ci python -c

@@ -1,4 +1,3 @@
-# Holds the database password; the container is configured by compose.
 .env
 .env.*
 !.env.example

@@ -1,0 +1,14 @@
+# Holds the database password; the container is configured by compose.
+.env
+.env.*
+!.env.example
+
+.git
+.github
+.claude
+scripts
+__pycache__
+*.md
+Dockerfile
+.dockerignore
+docker-compose*.yml

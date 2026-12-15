@@ -1,0 +1,11 @@
+services:
+  analyser:
+    image: ghcr.io/vexwave/vex-analyser:latest
+    restart: unless-stopped
+    environment:
+      # The backend's database.
+      DATABASE_URL: "postgres://user:pass@host:5432/vexwave"
+      # Optional, at their defaults. Uncomment to change one.
+      # POLL_SECONDS: "60"
+      # WORKERS: ""
+      # WORKER_MEM_MB: "1024"

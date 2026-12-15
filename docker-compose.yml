@@ -1,0 +1,6 @@
+services:
+  analyser:
+    build: .
+    env_file: .env
+    volumes:
+      - .:/app

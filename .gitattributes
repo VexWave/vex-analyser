@@ -1,0 +1,2 @@
+# bash fails on a script checked out with CRLF.
+*.sh text eol=lf

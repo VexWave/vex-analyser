@@ -62,4 +62,4 @@ this folder, so edits need no rebuild.
 
 | Command                  | What it does                            |
 | ------------------------ | --------------------------------------- |
-| `bun scripts/release.ts` | Tag a version, which publishes the image |
+| `scripts/release.sh`     | Tag a version, which publishes the image |

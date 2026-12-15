@@ -1,9 +1,0 @@
-services:
-  analyser:
-    image: ghcr.io/vexwave/vex-analyser:latest
-    restart: unless-stopped
-    environment:
-      DATABASE_URL: "postgres://user:pass@host:5432/vexwave"
-      # POLL_SECONDS: "60"
-      # WORKERS: ""
-      # WORKER_MEM_MB: "1024"
